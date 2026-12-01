@@ -13,12 +13,15 @@ Place clipvault.png next to this script.
 from __future__ import annotations
 
 import hashlib
+import json
+import os
+import shutil
 import sys
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QRectF, QSize, QPointF, QTimer
+from PySide6.QtCore import Qt, QRectF, QSize, QPointF, QTimer, QProcess
 from PySide6.QtGui import (
     QAction, QColor, QFont, QIcon, QLinearGradient, QPainter,
     QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut, QKeySequence, QTextCursor,
@@ -390,6 +393,26 @@ class ClipvaultWindow(QMainWindow):
         self.load_history()
         # Do not capture the existing clipboard when the application starts.
         self.clipboard.dataChanged.connect(self.on_clipboard_changed)
+        self.clipboard_poll = QTimer(self)
+        self.clipboard_poll.setInterval(150)
+        self.clipboard_poll.timeout.connect(self.on_clipboard_changed)
+        self.clipboard_poll.start()
+        self._wayland_output_buffer = bytearray()
+        self.wayland_watcher = None
+        self.wayland_capture_enabled = False
+        if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-paste"):
+            self.wayland_watcher = QProcess(self)
+            self.wayland_watcher.setProgram("wl-paste")
+            self.wayland_watcher.setArguments([
+                "--watch", sys.executable, str(BASE / "clipboard_watcher.py")
+            ])
+            self.wayland_watcher.readyReadStandardOutput.connect(
+                self._read_wayland_clipboard
+            )
+            self.wayland_watcher.errorOccurred.connect(self._wayland_watcher_failed)
+            self.wayland_watcher.finished.connect(self._wayland_watcher_failed)
+            self.wayland_capture_enabled = True
+            self.wayland_watcher.start()
 
     def _create_widgets(self):
         canvas = QWidget(self)
@@ -751,7 +774,7 @@ class ClipvaultWindow(QMainWindow):
         return True
 
     def on_clipboard_changed(self):
-        if self.paused:
+        if self.paused or self.wayland_capture_enabled:
             return
         mime_data = self.clipboard.mimeData()
         if mime_data is None or not mime_data.hasText():
@@ -766,6 +789,39 @@ class ClipvaultWindow(QMainWindow):
         elif is_secret(content):
             # Do not repeatedly process a secret for repeated notifications.
             self.last_digest = new_digest
+
+    def _read_wayland_clipboard(self):
+        if self.wayland_watcher is None:
+            return
+        self._wayland_output_buffer.extend(
+            bytes(self.wayland_watcher.readAllStandardOutput())
+        )
+        while True:
+            newline = self._wayland_output_buffer.find(b"\n")
+            if newline < 0:
+                return
+            raw = bytes(self._wayland_output_buffer[:newline])
+            del self._wayland_output_buffer[:newline + 1]
+            try:
+                item = json.loads(raw)
+                if item.get("kind") != "text":
+                    continue
+                content = bytes.fromhex(item.get("data", "")).decode(
+                    "utf-8", errors="replace"
+                )
+                digest = digest_for(content)
+                if digest != self.last_digest and self._save_new_content(content):
+                    self.last_digest = digest
+            except (ValueError, TypeError, AttributeError):
+                continue
+
+    def _wayland_watcher_failed(self, *_args):
+        if not self.wayland_capture_enabled:
+            return
+        self.wayland_capture_enabled = False
+        self._show_status(
+            "Wayland watcher stopped; desktop clipboard polling resumed", 7000
+        )
 
     def add_manual_entry(self):
         dialog = TextEntryDialog(self)

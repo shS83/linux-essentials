@@ -245,7 +245,7 @@ personal_source() {
     printf '%s' "$HOME/Code/dotfiles-sync"
     return 0
   fi
-  # Clipvault is a complete project, not just its GUI overlay. Without --latest,
+  # Clipvault is a complete project. Without --latest,
   # prefer an existing source checkout when available.
   if [[ $id == clipvault ]]; then
     for candidate in "$HOME/Code/Clipvault" "$HOME/Code/clipvault" "/Tools/Clipvault"; do
@@ -875,28 +875,58 @@ install_personal_tool() {
 
 # Isolated Clipvault GUI installation; its PostgreSQL bootstrap is performed
 # separately by the upstream install.sh --db-only before this function.
+install_clipvault_database_module() {
+  local source=$1 target=$2 tmp
+  if [[ -f $target ]]; then
+    tmp=$(mktemp "${target}.XXXXXXXX") || return 1
+    if ! awk '
+      FNR == NR {
+        if (!found && /^[[:space:]]*CONNINFO[[:space:]]*=/) {
+          conninfo = $0
+          found = 1
+        }
+        next
+      }
+      found && /^[[:space:]]*CONNINFO[[:space:]]*=/ {
+        print conninfo
+        replaced = 1
+        next
+      }
+      { print }
+      END { if (!found || !replaced) exit 1 }
+    ' "$target" "$source" > "$tmp"; then
+      rm -f -- "$tmp"
+      error 'Could not preserve the existing Clipvault database.py CONNINFO setting'
+      return 1
+    fi
+    install -Dm644 -- "$tmp" "$target" || { rm -f -- "$tmp"; return 1; }
+    rm -f -- "$tmp"
+    info 'Clipvault: preserved existing CONNINFO and updated database.py API'
+  else
+    install -Dm644 -- "$source" "$target" || return 1
+  fi
+}
+
 install_clipvault() {
   local src=$1 app="${XDG_DATA_HOME:-$HOME/.local/share}/linux-essentials/clipvault/app"
-  local vendor="$SCRIPT_DIR/vendor/clipvault" f
+  local f
   [[ -f $src/database.py && -f $src/pyproject.toml && -f $src/clipvault_gui.py ]] || {
     error 'Clipvault needs a complete source checkout; use --latest or --source clipvault=~/Code/Clipvault'
     return 1
   }
   command -v uv >/dev/null 2>&1 || { error 'Clipvault requires uv'; return 1; }
   mkdir -p -- "$app" "$HOME/.local/bin" || return 1
-  for f in clipvault.py clipvault_gui.py clipvault_gui_finnish.py database.py database_actions.py security.py syntax.py pyproject.toml uv.lock clipvault.png; do
+  for f in \
+    clipvault.py clipvault_gui.py clipvault_gui_finnish.py clipboard_watcher.py \
+    clipboard_capture.py media_store.py database.py database_actions.py \
+    security.py syntax.py pyproject.toml uv.lock clipvault.png; do
     [[ -f $src/$f ]] || continue
-    if [[ $f == database.py && -f $app/database.py ]]; then
-      info 'Clipvault: preserving existing installed database.py settings'
+    if [[ $f == database.py ]]; then
+      install_clipvault_database_module "$src/$f" "$app/$f" || return 1
       continue
     fi
     install -Dm644 -- "$src/$f" "$app/$f" || return 1
   done
-  # The Nov 16 statusbar hotfix is newer than the archived GUI distribution.
-  # Apply only to the bundled source, not to an explicitly selected clone.
-  if (( ! LATEST )) && [[ -z ${TOOL_SOURCES[clipvault]:-} ]] && [[ -f $vendor/clipvault_gui.py ]]; then
-    install -Dm644 -- "$vendor/clipvault_gui.py" "$app/clipvault_gui.py" || return 1
-  fi
   if [[ -f $src/uv.lock ]]; then
     uv sync --project "$app" --frozen || return 1
   else
@@ -980,7 +1010,7 @@ run_install() {
         printf '  Personal install:   %-12s from GitHub shS83/%s (--latest)\n' "$tool" "$(latest_repo_name "$tool")"
       elif [[ $tool == clipvault && -z ${TOOL_SOURCES[$tool]:-} ]] &&
            [[ $(personal_source "$tool" || :) == "$SCRIPT_DIR/vendor/clipvault" ]]; then
-        printf '  Personal install:   %-12s from GitHub shS83/Clipvault (GUI overlay bundled)\n' "$tool"
+        printf '  Personal install:   %-12s from bundled ClipVault source\n' "$tool"
       elif source=$(personal_source "$tool"); then
         printf '  Personal install:   %-12s from %s\n' "$tool" "$source"
       else
