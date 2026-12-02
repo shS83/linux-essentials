@@ -1,9 +1,10 @@
-# Upstream sources verified on 2026-11-18
+# Upstream sources and bundled snapshots
 
 The `--latest` command clones the listed branch of these repositories and logs
 the actual checked-out commit before installation. This table records the
 branch tip observed when Linux Essentials v0.5.0 was assembled; it is **not**
-a version lock. `--latest` may fetch newer commits on later dates.
+a version lock. `--latest` may fetch newer commits on later dates. Skreensaver's
+bundled snapshot was refreshed for v0.5.3.
 
 | Tool | Repository | Branch | Verified SHA |
 | --- | --- | --- | --- |
@@ -17,6 +18,7 @@ a version lock. `--latest` may fetch newer commits on later dates.
 | Clipvault | shS83/Clipvault | root | d2cc40f393eb8db7a89a13b28962d03f72f9287e |
 | Taskman | local `~/Code/taskman` snapshot | bundled | N/A |
 | MusiK | local `~/Code/MusiK` snapshot | bundled | N/A |
+| Skreensaver | shS83/Skreensaver | root | 3d2a9ba1d4f7d877e20c4e923209641c543b2b2c |
 
 The bundled Clipvault GUI is the 2026-11-16 statusbar fix from the user's
 previous package. The bundled dotfiles-sync launcher corrects the upstream
@@ -30,6 +32,8 @@ before rolling out latest versions across important computers.
 Taskman and MusiK are bundled from the user's local project checkouts. Taskman
 builds the Neon TUI and legacy CLI; MusiK is installed from its included
 `pyproject.toml` and `uv.lock`. Neither project is refreshed by `--latest`.
+Skreensaver is bundled from the listed upstream commit; `--latest` can refresh it
+from the repository's `root` branch.
 
 ### Version 0.5.1 verification
 

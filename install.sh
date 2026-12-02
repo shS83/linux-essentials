@@ -4,7 +4,7 @@
 set -o pipefail
 set -u
 
-readonly VERSION='0.5.2'
+readonly VERSION='0.5.3'
 readonly SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 readonly SCRIPT_NAME=${0##*/}
 
@@ -13,10 +13,11 @@ declare -a TOOLS=(
   fzf fd ripgrep bat eza lsd yazi
   btop htop fastfetch hyfetch pv zoxide duf dust ncdu jq
   git-delta lazygit tmux byobu shellcheck shfmt tealdeer lsof nmap strace
-  cproj cmdvault nadar srvpulse gitpublish cmedia dotfiles-sync clipvault taskman musik
-  uv chafa ffmpeg python3 cmake g++ zlib-dev postgresql-dev
+  cproj cmdvault nadar srvpulse gitpublish cmedia dotfiles-sync clipvault taskman musik skreensaver
+  uv chafa ffmpeg python3 cmake make pkg-config g++ zlib-dev postgresql-dev
+  qt6-base qt6-wayland wayland wayland-protocols libglvnd pulse-audio-utils
 )
-declare -a PERSONAL_TOOLS=(cproj cmdvault nadar srvpulse gitpublish cmedia dotfiles-sync clipvault taskman musik)
+declare -a PERSONAL_TOOLS=(cproj cmdvault nadar srvpulse gitpublish cmedia dotfiles-sync clipvault taskman musik skreensaver)
 declare -A TOOL_SOURCES=()
 declare -A KNOWN=() SELECTED=() STATUS=() PACKAGE=()
 for _tool in "${TOOLS[@]}"; do KNOWN[$_tool]=1; done
@@ -57,6 +58,7 @@ Usage:
   $SCRIPT_NAME --profile server --yes  Noninteractive installation
   $SCRIPT_NAME --profile all --dry-run Preview, never install
   $SCRIPT_NAME --profile developer --source cmdvault=/path/to/cmdvault
+  $SCRIPT_NAME --profile developer --source skreensaver=/path/to/Skreensaver
   $SCRIPT_NAME --import <(printf "cmedia\n") --source cmedia=~/Code/cmedia
   $SCRIPT_NAME --profile developer --upgrade-tools --latest
   $SCRIPT_NAME --import <(printf "clipvault\n") --yes --latest
@@ -89,7 +91,7 @@ Notes:
   • Missing tools are installed from configured system repositories.
   • Arch's Byobu is normally an AUR package; --aur is opt-in.
   • On Debian/Ubuntu, the fd/bat binaries may be named fdfind/batcat.
-  • Bundled: CPROJ, NADAR, SRVPULSE, GitPublish, Taskman Neon, Cmedia V2 renderer, Clipvault GUI, and CmdVault logo.
+  • Bundled: CPROJ, NADAR, SRVPULSE, GitPublish, Taskman Neon, Skreensaver, Cmedia V2 renderer, Clipvault GUI, and CmdVault logo.
   • CmdVault full sources come from ~/Code/cmdvault or GitHub; its exact logo is bundled.
   • Clipvault requires a graphical session, PostgreSQL and Python >=3.15 via uv.
   • Cmedia requires git, uv, python3, ffmpeg and chafa; uv handles Python >=3.13.
@@ -98,6 +100,7 @@ Notes:
   • Personal tools install under ~/.local/bin (srvpulse uses an isolated venv).
   • Taskman builds taskman and taskman-cli; its PostgreSQL server/database must be configured separately.
   • MusiK installs its Python/Qt6 application in an isolated uv environment.
+  • Skreensaver builds its Qt6/Wayland screensaver and installs a desktop-menu entry.
   • Cmedia V2 installs its launcher via uv tool into ~/.local/bin/cmedia.
   • Shell integration and systemd activation are explicit opt-ins.
   • The script never adds package repositories.
@@ -132,7 +135,7 @@ parse_args() {
         local spec=$2 name path
         [[ $spec == *=* ]] || die '--source requires NAME=DIR'
         name=${spec%%=*}; path=${spec#*=}
-        case $name in cproj|cmdvault|nadar|srvpulse|gitpublish|cmedia|dotfiles-sync|clipvault|taskman|musik) ;; *) die "Unknown personal tool: $name" ;; esac
+        case $name in cproj|cmdvault|nadar|srvpulse|gitpublish|cmedia|dotfiles-sync|clipvault|taskman|musik|skreensaver) ;; *) die "Unknown personal tool: $name" ;; esac
         [[ -n $path ]] || die '--source requires a nonempty directory or file path'
         TOOL_SOURCES[$name]=$path
         shift 2 ;;
@@ -202,12 +205,32 @@ package_for() {
     apt:zlib-dev) printf 'zlib1g-dev' ;;
     dnf:zlib-dev) printf 'zlib-devel' ;;
     pacman:zlib-dev) printf 'zlib' ;;
+    apt:qt6-base) printf 'qt6-base-dev' ;;
+    dnf:qt6-base) printf 'qt6-qtbase-devel' ;;
+    pacman:qt6-base) printf 'qt6-base' ;;
+    apt:qt6-wayland) printf 'qt6-wayland-dev' ;;
+    dnf:qt6-wayland) printf 'qt6-qtwayland-devel' ;;
+    pacman:qt6-wayland) printf 'qt6-wayland' ;;
+    apt:wayland) printf 'libwayland-dev' ;;
+    dnf:wayland) printf 'wayland-devel' ;;
+    pacman:wayland) printf 'wayland' ;;
+    apt:wayland-protocols) printf 'wayland-protocols' ;;
+    dnf:wayland-protocols) printf 'wayland-protocols-devel' ;;
+    pacman:wayland-protocols) printf 'wayland-protocols' ;;
+    apt:libglvnd) printf 'libglvnd-dev' ;;
+    dnf:libglvnd) printf 'libglvnd-devel' ;;
+    pacman:libglvnd) printf 'libglvnd' ;;
+    apt:pkg-config) printf 'pkgconf' ;;
+    dnf:pkg-config) printf 'pkgconf-pkg-config' ;;
+    pacman:pkg-config) printf 'pkgconf' ;;
+    apt:pulse-audio-utils|dnf:pulse-audio-utils) printf 'pulseaudio-utils' ;;
+    pacman:pulse-audio-utils) printf 'libpulse' ;;
     *) printf '%s' "$id" ;;
   esac
 }
 
 is_personal_tool() {
-  case $1 in cproj|cmdvault|nadar|srvpulse|gitpublish|cmedia|dotfiles-sync|clipvault|taskman|musik) return 0 ;; *) return 1 ;; esac
+  case $1 in cproj|cmdvault|nadar|srvpulse|gitpublish|cmedia|dotfiles-sync|clipvault|taskman|musik|skreensaver) return 0 ;; *) return 1 ;; esac
 }
 
 personal_source() {
@@ -268,6 +291,13 @@ personal_source() {
       fi
     done
   fi
+  if [[ $id == skreensaver ]]; then
+    for candidate in "$HOME/Code/Skreensaver" "/Tools/Skreensaver"; do
+      if [[ -f $candidate/CMakeLists.txt && -f $candidate/src/main.cpp && -d $candidate/shaders ]]; then
+        printf '%s' "$candidate"; return 0
+      fi
+    done
+  fi
   base="$SCRIPT_DIR/vendor/$id"
   if [[ -d $base ]]; then
     case $id in
@@ -278,6 +308,7 @@ personal_source() {
       clipvault) [[ -f $base/clipvault_gui.py && -f $base/clipvault.png ]] || return 1 ;;
       taskman) [[ -f $base/CMakeLists.txt && -f $base/neon.cpp && -f $base/logo.png ]] || return 1 ;;
       musik) [[ -f $base/musik.py && -f $base/pyproject.toml && -f $base/uv.lock ]] || return 1 ;;
+      skreensaver) [[ -f $base/CMakeLists.txt && -f $base/src/main.cpp && -f $base/assets/skreensaver.png && -d $base/shaders ]] || return 1 ;;
     esac
     printf '%s' "$base"
     return 0
@@ -372,9 +403,9 @@ select_profile() {
     minimal)
       pick='git curl wget unzip zip openssh fzf fd ripgrep bat eza lsd pv jq' ;;
     desktop)
-      pick='git gh curl wget unzip zip openssh rsync fzf fd ripgrep bat eza lsd yazi btop htop fastfetch hyfetch pv zoxide duf dust ncdu jq tmux byobu tealdeer cproj cmdvault nadar srvpulse gitpublish cmedia dotfiles-sync clipvault taskman musik' ;;
+      pick='git gh curl wget unzip zip openssh rsync fzf fd ripgrep bat eza lsd yazi btop htop fastfetch hyfetch pv zoxide duf dust ncdu jq tmux byobu tealdeer cproj cmdvault nadar srvpulse gitpublish cmedia dotfiles-sync clipvault taskman musik skreensaver' ;;
     developer)
-      pick='git gh curl wget openssh rsync unzip zip fzf fd ripgrep bat eza lsd yazi btop htop fastfetch hyfetch pv zoxide duf dust ncdu jq git-delta lazygit tmux byobu shellcheck shfmt tealdeer lsof nmap strace cproj cmdvault nadar srvpulse gitpublish cmedia dotfiles-sync clipvault taskman musik' ;;
+      pick='git gh curl wget openssh rsync unzip zip fzf fd ripgrep bat eza lsd yazi btop htop fastfetch hyfetch pv zoxide duf dust ncdu jq git-delta lazygit tmux byobu shellcheck shfmt tealdeer lsof nmap strace cproj cmdvault nadar srvpulse gitpublish cmedia dotfiles-sync clipvault taskman musik skreensaver' ;;
     server)
       pick='git curl wget openssh rsync unzip zip fzf fd ripgrep bat lsd pv htop ncdu jq tmux byobu lsof nmap strace srvpulse' ;;
     all)
@@ -509,6 +540,19 @@ resolve_dependencies() {
     SELECTED[uv]=1
     SELECTED[python3]=1
   fi
+  if [[ -n ${SELECTED[skreensaver]:-} ]]; then
+    SELECTED[cmake]=1
+    SELECTED[make]=1
+    SELECTED[pkg-config]=1
+    SELECTED[g++]=1
+    SELECTED[qt6-base]=1
+    SELECTED[qt6-wayland]=1
+    SELECTED[wayland]=1
+    SELECTED[wayland-protocols]=1
+    SELECTED[libglvnd]=1
+    SELECTED[pulse-audio-utils]=1
+    (( ! LATEST )) || SELECTED[git]=1
+  fi
   if [[ -n ${SELECTED[cmedia]:-} ]]; then
     SELECTED[git]=1
     SELECTED[uv]=1
@@ -617,6 +661,7 @@ latest_repo_name() {
     cmedia) printf 'cmedia:root' ;;
     dotfiles-sync) printf 'dotfiles-sync:root' ;;
     clipvault) printf 'Clipvault:root' ;;
+    skreensaver) printf 'Skreensaver:root' ;;
     *) return 1 ;;
   esac
 }
@@ -670,6 +715,24 @@ install_personal_tool() {
   local id=$1 src=$2 bindir="$HOME/.local/bin"
   mkdir -p -- "$bindir" || return 1
   case $id in
+    skreensaver)
+      [[ -d $src && -f $src/CMakeLists.txt && -f $src/src/main.cpp &&
+         -f $src/assets/skreensaver.png && -d $src/shaders ]] || {
+        error 'Skreensaver source requires CMakeLists.txt, src/main.cpp, assets/skreensaver.png and shaders/'; return 1;
+      }
+      local skreensaver_data="${XDG_DATA_HOME:-$HOME/.local/share}/linux-essentials/skreensaver"
+      local skreensaver_build="$skreensaver_data/build"
+      mkdir -p -- "$skreensaver_data" || return 1
+      cmake -S "$src" -B "$skreensaver_build" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$HOME/.local" \
+        -DCMAKE_INSTALL_BINDIR=bin \
+        -DCMAKE_INSTALL_DATADIR=share || return 1
+      cmake --build "$skreensaver_build" --parallel 2 || return 1
+      cmake --install "$skreensaver_build" || return 1
+      [[ -x $bindir/skreensaver ]] || { error 'Skreensaver build did not install ~/.local/bin/skreensaver'; return 1; }
+      info 'Skreensaver installed; launch from the app menu or with skreensaver.'
+      ;;
     taskman)
       [[ -d $src && -f $src/CMakeLists.txt && -f $src/neon.cpp && -f $src/main.cpp && -f $src/logo.png ]] || {
         error 'Taskman source requires CMakeLists.txt, main.cpp, neon.cpp and logo.png'; return 1;

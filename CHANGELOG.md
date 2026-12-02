@@ -1,3 +1,10 @@
+## 0.5.3 — 2026-12-01
+
+- Add Skreensaver to Desktop, Developer and All profiles.
+- Bundle the Skreensaver CMake/Qt6/Wayland source and build it into `~/.local/bin/skreensaver`.
+- Select Qt6, Wayland, OpenGL, compiler and build dependencies automatically.
+- Install the application-menu entry with the user-local CMake prefix.
+
 ## 0.5.2 — 2026-11-23
 
 - Add Taskman Neon to Desktop, Developer and All profiles.

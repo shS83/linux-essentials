@@ -1,8 +1,8 @@
-# Linux Essentials Bootstrap v0.5.2
+# Linux Essentials Bootstrap v0.5.3
 
 A colorful, portable Bash toolkit installer for new **Arch Linux**, **Debian/Ubuntu** and **Fedora** installations. Its TrueColor **Summary** lists installed/missing/unavailable programs and lets you customize the selection before installing anything.
 
-The expanded catalog includes `lsd`, `eza`, `fzf`, `fd`, `yazi`, `bat`, `ripgrep`, `pv`, `btop`, `fastfetch`, `hyfetch`, `zoxide`, `duf`, `dust`, `ncdu`, `jq`, `lazygit`, `git-delta`, `tmux`, **Byobu** and personal programs including **Taskman Neon**, **MusiK**, **CPROJ**, **CmdVault**, **NADAR**, **SRVPULSE**, **GitPublish** and **Cmedia**. It also catalogs `uv`, `python3`, `ffmpeg` and `chafa` for Cmedia installation. `bpytop` is superseded by `btop`.
+The expanded catalog includes `lsd`, `eza`, `fzf`, `fd`, `yazi`, `bat`, `ripgrep`, `pv`, `btop`, `fastfetch`, `hyfetch`, `zoxide`, `duf`, `dust`, `ncdu`, `jq`, `lazygit`, `git-delta`, `tmux`, **Byobu** and personal programs including **Skreensaver**, **Taskman Neon**, **MusiK**, **CPROJ**, **CmdVault**, **NADAR**, **SRVPULSE**, **GitPublish** and **Cmedia**. It also catalogs `uv`, `python3`, `ffmpeg` and `chafa` for Cmedia installation. `bpytop` is superseded by `btop`.
 
 ## Fresh-install bootstrap
 
@@ -45,7 +45,7 @@ The GitHub address is a placeholder, not a live project. You can also copy the e
 ./install.sh --help
 ```
 
-Five profiles: **Minimal** (Git, search and transfer), **Desktop** (file management, system-monitoring tools and personal tools, including Cmedia), **Developer** (Desktop plus development utilities), **Server** (SSH, diagnostics, Byobu and SRVPULSE) and **All** (entire catalog). `lsd` now belongs even to **Minimal**. The `--summary`, `--dry-run`, `--list`, `--export` commands never install packages.
+Five profiles: **Minimal** (Git, search and transfer), **Desktop** (file management, system-monitoring tools and personal tools, including Skreensaver and Cmedia), **Developer** (Desktop plus development utilities), **Server** (SSH, diagnostics, Byobu and SRVPULSE) and **All** (entire catalog). `lsd` now belongs even to **Minimal**. The `--summary`, `--dry-run`, `--list`, `--export` commands never install packages.
 
 The Summary uses TrueColor on compatible TTYs and disables colors in pipes and when `NO_COLOR=1`. On Arch, Byobu is ordinarily an AUR package and is only selected for installation using **`--aur`** with a preinstalled `yay` or `paru` helper. Debian's `fd-find` and `batcat` naming differences are handled with user-local symlinks if needed.
 
@@ -60,12 +60,23 @@ The following tools are installed for the invoking *normal* user, not into `/usr
 | Taskman Neon | `~/.local/bin/taskman` | C++20/FTXUI build; PostgreSQL connection configured separately |
 | Taskman legacy CLI | `~/.local/bin/taskman-cli` | Built from the same Taskman source |
 | MusiK | `~/.local/bin/musik` | Qt6 music player in an isolated uv environment |
+| Skreensaver | `~/.local/bin/skreensaver` | Qt6/Wayland screensaver; desktop-menu entry and user preferences |
 | NADAR v0.7.0 | `~/.local/bin/nadar` | `~/.config/nadar/nadar.conf`, `~/.config/systemd/user/nadar*.service` and `nadar-remote-watch.timer` |
 | GitPublish | `~/.local/bin/gitpublish` | Bundled Bash script; requires `git`, `gh` and `gh auth login` |
 | Cmedia | `~/.local/bin/cmedia` | Bundled V2 incremental renderer patch & installer; requires upstream source, `uv`, `git`, `python3`, `chafa` and `ffmpeg` |
 | SRVPULSE v0.1.0 | `~/.local/bin/srvpulse` | Python environment `~/.local/share/linux-essentials/venvs/srvpulse/` and `~/.config/srvpulse/config.toml` |
 
-The package bundles source for its local tools under `vendor/`. Taskman builds with CMake and may fetch FTXUI if no system FTXUI package is installed. Selecting Taskman automatically selects CMake, a C++ compiler, zlib, PostgreSQL client headers and Git. Taskman requires an already running PostgreSQL server and a database; the installer does not initialize or alter PostgreSQL clusters. Set `TASKMAN_DATABASE_URL` if the default `dbname=taskman` connection is not appropriate. MusiK installs its locked Python dependencies through `uv` and needs a graphical desktop session with OpenGL support. **Run the installer as a normal user**, since it writes configuration under `$HOME` and invokes sudo only for operating-system packages.
+The package bundles source for its local tools under `vendor/`. Taskman builds with CMake and may fetch FTXUI if no system FTXUI package is installed. Selecting Taskman automatically selects CMake, a C++ compiler, zlib, PostgreSQL client headers and Git. Taskman requires an already running PostgreSQL server and a database; the installer does not initialize or alter PostgreSQL clusters. Set `TASKMAN_DATABASE_URL` if the default `dbname=taskman` connection is not appropriate. Skreensaver builds from its bundled CMake source with Qt 6.4 or newer and selects the Qt6, Wayland, OpenGL, compiler and build-tool packages it needs. Automatic idle activation requires KDE Plasma 6 on Wayland; audio-reactive effects use `parec` through PulseAudio or PipeWire's PulseAudio server. MusiK installs its locked Python dependencies through `uv` and needs a graphical desktop session with OpenGL support. **Run the installer as a normal user**, since it writes configuration under `$HOME` and invokes sudo only for operating-system packages.
+
+Skreensaver is included in Desktop, Developer and All. To install it by itself:
+
+```bash
+printf 'skreensaver\n' > /tmp/skreensaver.list
+./install.sh --import /tmp/skreensaver.list --dry-run
+./install.sh --import /tmp/skreensaver.list --yes
+```
+
+The build tree is kept under `~/.local/share/linux-essentials/skreensaver/`; CMake installs the executable and application-menu entry under `~/.local/`. Skreensaver preferences remain in `~/.config/Skreensaver/`.
 
 ### Cmedia: flicker-free browser and portable launcher
 
