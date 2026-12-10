@@ -14,16 +14,22 @@ from __future__ import annotations
 
 import hashlib
 import json
+import mimetypes
 import os
+import re
 import shutil
+import subprocess
 import sys
+import time
+import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QRectF, QSize, QPointF, QTimer, QProcess
+from PySide6.QtCore import Qt, QRectF, QSize, QPointF, QTimer, QUrl, QProcess
+from PySide6.QtCore import QMimeData
 from PySide6.QtGui import (
-    QAction, QColor, QFont, QIcon, QLinearGradient, QPainter,
+    QAction, QColor, QFont, QIcon, QLinearGradient, QPainter, QImage,
     QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut, QKeySequence, QTextCursor,
 )
 from PySide6.QtWidgets import (
@@ -34,12 +40,14 @@ from PySide6.QtWidgets import (
     QStyledItemDelegate, QStyle, QSystemTrayIcon, QTextEdit,
     QVBoxLayout, QWidget,
 )
+from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
+from PySide6.QtMultimediaWidgets import QVideoWidget
 from pygments import highlight
 from pygments.formatters import HtmlFormatter
-from pygments.lexers import get_lexer_by_name
+from pygments.lexers import get_lexer_by_name, get_lexer_for_filename
 from pygments.util import ClassNotFound
 
-from database import get_history, save_clipboard
+from database import get_history, save_clipboard, save_media_clipboard, ensure_media_schema, MEDIA_DIR
 from database_actions import delete_clipboard
 from security import is_secret
 from syntax import detect_syntax, sanitize_terminal
@@ -50,6 +58,12 @@ LOGO_PATH = BASE / "clipvault.png"
 MAX_CONTENT_LENGTH = 100_000
 MAX_VISIBLE_ENTRIES = 300
 THEME = "material"
+TEXT_FILE_EXTENSIONS = {
+    ".py", ".pyi", ".cpp", ".cc", ".cxx", ".c", ".h", ".hpp", ".hh",
+    ".txt", ".md", ".markdown", ".rst", ".json", ".yaml", ".yml", ".toml",
+    ".ini", ".cfg", ".conf", ".xml", ".html", ".css", ".js", ".ts", ".jsx",
+    ".tsx", ".sh", ".bash", ".sql", ".rs", ".go", ".java", ".kt", ".log",
+}
 
 PURPLE = QColor("#c86aff")
 GOLD = QColor("#f2bc62")
@@ -62,6 +76,8 @@ class ClipEntry:
     id: int
     content: str
     created_at: datetime | None
+    media_path: str | None = None
+    media_type: str | None = None
 
     @property
     def timestamp(self) -> str:
@@ -110,12 +126,22 @@ def fuzzy_score(needle: str, haystack: str) -> int | None:
     return total
 
 
-def make_tray_icon() -> QIcon:
-    """Simple clipboard glyph, recognizable even at 22x22 pixels."""
+def make_tray_icon(unread: int = 0) -> QIcon:
+    """Clipboard glyph, or a full-size unread counter for tray visibility."""
     pixmap = QPixmap(64, 64)
     pixmap.fill(Qt.GlobalColor.transparent)
     p = QPainter(pixmap)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    if unread:
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#e53935"))
+        p.drawEllipse(QRectF(1, 1, 62, 62))
+        p.setPen(QColor("#ffffff"))
+        p.setFont(QFont("Sans Serif", 36 if unread < 10 else 27, QFont.Weight.Bold))
+        p.drawText(QRectF(2, 2, 60, 60), Qt.AlignmentFlag.AlignCenter,
+                   str(unread) if unread < 100 else "99+")
+        p.end()
+        return QIcon(pixmap)
     p.setPen(QPen(GOLD, 4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
     p.setBrush(QColor("#181120"))
     p.drawRoundedRect(QRectF(11, 12, 42, 46), 8, 8)
@@ -381,6 +407,8 @@ class ClipvaultWindow(QMainWindow):
         self.resize(1320, 855)
         self.setWindowIcon(make_tray_icon())
         self.last_digest: bytes | None = None
+        self.recent_capture_times: dict[bytes, float] = {}
+        self.unread_count = 0
         self.paused = False
         self.database_ok = False
         self.all_entries: list[ClipEntry] = []
@@ -391,24 +419,23 @@ class ClipvaultWindow(QMainWindow):
         if self.tray_available:
             self._setup_tray()
         self.load_history()
-        # Do not capture the existing clipboard when the application starts.
+        # Seed the fingerprint so starting the app does not count old content.
+        self._prime_clipboard_fingerprint()
         self.clipboard.dataChanged.connect(self.on_clipboard_changed)
+        # Some desktop clipboard managers deliver change notifications only
+        # while their window is active. Polling keeps tray mode responsive too.
         self.clipboard_poll = QTimer(self)
         self.clipboard_poll.setInterval(150)
         self.clipboard_poll.timeout.connect(self.on_clipboard_changed)
         self.clipboard_poll.start()
-        self._wayland_output_buffer = bytearray()
         self.wayland_watcher = None
         self.wayland_capture_enabled = False
+        self._wayland_output_buffer = bytearray()
         if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-paste"):
             self.wayland_watcher = QProcess(self)
             self.wayland_watcher.setProgram("wl-paste")
-            self.wayland_watcher.setArguments([
-                "--watch", sys.executable, str(BASE / "clipboard_watcher.py")
-            ])
-            self.wayland_watcher.readyReadStandardOutput.connect(
-                self._read_wayland_clipboard
-            )
+            self.wayland_watcher.setArguments(["--watch", sys.executable, str(BASE / "clipboard_watcher.py")])
+            self.wayland_watcher.readyReadStandardOutput.connect(self._read_wayland_clipboard)
             self.wayland_watcher.errorOccurred.connect(self._wayland_watcher_failed)
             self.wayland_watcher.finished.connect(self._wayland_watcher_failed)
             self.wayland_capture_enabled = True
@@ -526,9 +553,37 @@ class ClipvaultWindow(QMainWindow):
         self.preview = QTextEdit()
         self.preview.setObjectName("preview")
         self.preview.setReadOnly(True)
+        self.preview.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.preview.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.preview.document().setDefaultStyleSheet(
+            "p { margin-top: 0.45em; margin-bottom: 0.9em; } "
+            "li { margin-top: 0.25em; margin-bottom: 0.25em; }"
+        )
         self.preview.setFont(QFont("DejaVu Sans Mono", 11))
         self.preview.setPlaceholderText("Select a clipboard entry to preview it.")
         layout.addWidget(self.preview, 1)
+        self.media_preview = QLabel("Media preview")
+        self.media_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.media_preview.setMinimumHeight(160)
+        self.media_preview.hide()
+        layout.addWidget(self.media_preview, 1)
+        self.audio_toggle = QPushButton("▶  Play audio")
+        self.audio_toggle.clicked.connect(self._toggle_audio)
+        self.audio_toggle.hide()
+        layout.addWidget(self.audio_toggle)
+        self.video_toggle = QPushButton("▶  Play video")
+        self.video_toggle.clicked.connect(self._toggle_video)
+        self.video_toggle.hide()
+        layout.addWidget(self.video_toggle)
+        self.audio_player = QMediaPlayer(self)
+        self.audio_output = QAudioOutput(self)
+        self.audio_player.setAudioOutput(self.audio_output)
+        self.audio_player.playbackStateChanged.connect(self._audio_state_changed)
+        self.audio_player.errorOccurred.connect(self._media_error)
+        self.video_preview = QVideoWidget(self)
+        self.video_preview.hide()
+        self.audio_player.setVideoOutput(self.video_preview)
+        layout.addWidget(self.video_preview, 1)
 
         bottom = QHBoxLayout()
         bottom.setContentsMargins(11, 0, 11, 0)
@@ -654,6 +709,16 @@ class ClipvaultWindow(QMainWindow):
         self.tray.activated.connect(self.on_tray_activated)
         self.tray.show()
 
+    def _increment_unread(self):
+        if not self.isVisible():
+            self.unread_count += 1
+        self._update_tray_badge()
+
+    def _update_tray_badge(self):
+        if self.tray_available:
+            self.tray.setIcon(make_tray_icon(self.unread_count))
+            self.tray.setToolTip(f"ClipVault — {self.unread_count} new clipboard item(s)")
+
     def focus_search(self):
         self.search.setFocus()
         self.search.selectAll()
@@ -669,10 +734,12 @@ class ClipvaultWindow(QMainWindow):
     def load_history(self):
         selected_id = self._selected_id()
         try:
+            ensure_media_schema()
             rows = get_history(MAX_VISIBLE_ENTRIES)
             self.all_entries = [
-                ClipEntry(int(entry_id), str(content), created_at if isinstance(created_at, datetime) else None)
-                for entry_id, content, created_at in rows
+                ClipEntry(int(row[0]), str(row[1]), row[2] if isinstance(row[2], datetime) else None,
+                          row[3], row[4])
+                for row in rows
             ]
         except Exception as exc:
             self.database_ok = False
@@ -723,13 +790,70 @@ class ClipvaultWindow(QMainWindow):
 
     def update_preview(self, _index=None):
         entry = self._selected_entry()
+        self.media_preview.hide()
+        self.video_preview.hide()
+        self.audio_toggle.hide()
+        self.video_toggle.hide()
+        self.audio_player.stop()
+        # Recover media references stored by early builds as display text.
+        if entry and not entry.media_path:
+            match = re.fullmatch(r"\[(image|video|audio): ([^]]+)\]", entry.content)
+            if match:
+                candidate = MEDIA_DIR / Path(match.group(2)).name
+                if candidate.is_file():
+                    entry.media_path = str(candidate)
+                    entry.media_type = match.group(1)
+        if entry and entry.media_path:
+            path = Path(entry.media_path)
+            self.preview.hide()
+            if entry.media_type == "image" and path.exists():
+                pixmap = QPixmap(str(path))
+                self.media_preview.setPixmap(pixmap.scaled(self.media_preview.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+                self.media_preview.show()
+            elif entry.media_type == "video" and path.exists():
+                self.audio_player.setSource(QUrl.fromLocalFile(str(path)))
+                self.video_preview.show()
+                self.video_toggle.setText("▶  Play video")
+                self.video_toggle.show()
+            elif entry.media_type == "audio" and path.exists():
+                self.media_preview.setText(f"Audio: {path.name}")
+                self.media_preview.show()
+                self.audio_player.setSource(QUrl.fromLocalFile(str(path)))
+                self.audio_toggle.setText("▶  Play audio")
+                self.audio_toggle.show()
+            self.language_tag.setText(entry.media_type or "Media")
+            self.size_tag.setText(f"{path.stat().st_size:,} B" if path.exists() else "Missing media")
+            self.time_tag.setText(entry.detail_time)
+            return
+        self.preview.show()
         if entry is None:
             self.preview.clear()
+            return
+        if entry.media_type == "markdown":
+            self.preview.setMarkdown(entry.content)
+            doc = self.preview.document()
+            block = doc.begin()
+            while block.isValid():
+                fmt = block.blockFormat()
+                fmt.setLineHeight(135, fmt.LineHeightTypes.ProportionalHeight.value)
+                fmt.setBottomMargin(8)
+                cursor = self.preview.textCursor()
+                cursor.setPosition(block.position())
+                cursor.setBlockFormat(fmt)
+                block = block.next()
+            self.language_tag.setText("Markdown")
+            self.size_tag.setText(f"{len(entry.content.encode('utf-8')):,} B")
+            self.time_tag.setText(entry.detail_time)
             return
         safe = sanitize_terminal(entry.content)
         selected_alias = self.language.currentData()
         try:
-            lexer = detect_syntax(safe) if selected_alias == "auto" else get_lexer_by_name(selected_alias)
+            if entry.media_type and entry.media_type.startswith("source:"):
+                lexer = get_lexer_by_name(entry.media_type.split(":", 1)[1])
+            elif selected_alias == "auto":
+                lexer = detect_syntax(safe)
+            else:
+                lexer = get_lexer_by_name(selected_alias)
         except ClassNotFound:
             lexer = get_lexer_by_name("text")
         colored = highlight(
@@ -749,9 +873,12 @@ class ClipvaultWindow(QMainWindow):
         self.size_tag.setText(f"{byte_size:,} B")
         self.time_tag.setText(entry.detail_time)
 
-    def _save_new_content(self, content: str) -> bool:
+    def _save_new_content(self, content: str, content_type: str | None = None) -> bool:
         if not content.strip():
             return False
+        fingerprint = digest_for(content)
+        if self._was_just_captured(fingerprint):
+            return True
         if len(content) > MAX_CONTENT_LENGTH:
             self._show_status("Entry too large — not saved", 5000)
             return False
@@ -759,14 +886,18 @@ class ClipvaultWindow(QMainWindow):
             self._show_status("Possible secret detected — not saved", 6000)
             return False
         try:
-            entry_id = save_clipboard(content)
+            entry_id = save_clipboard(content, content_type)
         except Exception as exc:
             self.database_ok = False
             self._update_footer()
             self._show_status(f"PostgreSQL write failed: {type(exc).__name__}", 6000)
             return False
         self.database_ok = True
-        self.all_entries.insert(0, ClipEntry(int(entry_id), content, datetime.now().astimezone()))
+        self._remember_capture(fingerprint)
+        self.all_entries.insert(
+            0, ClipEntry(int(entry_id), content, datetime.now().astimezone(), None, content_type)
+        )
+        self._increment_unread()
         self.all_entries = self.all_entries[:MAX_VISIBLE_ENTRIES]
         self._update_footer()
         self.apply_filter(self.search.text(), entry_id)
@@ -777,7 +908,43 @@ class ClipvaultWindow(QMainWindow):
         if self.paused or self.wayland_capture_enabled:
             return
         mime_data = self.clipboard.mimeData()
-        if mime_data is None or not mime_data.hasText():
+        if mime_data is None:
+            return
+        image = self.clipboard.image()
+        if image.isNull() and mime_data.hasImage():
+            image_data = mime_data.imageData()
+            if isinstance(image_data, QPixmap):
+                image = image_data.toImage()
+            elif isinstance(image_data, QImage):
+                image = image_data
+        if not image.isNull():
+            self._save_media(image)
+            return
+        urls = mime_data.urls() if mime_data.hasUrls() else []
+        # Some Linux applications provide text/uri-list but Qt does not
+        # expose it through urls() consistently across clipboard backends.
+        if not urls and mime_data.hasFormat("text/uri-list"):
+            urls = [QUrl(line.strip()) for line in bytes(mime_data.data("text/uri-list")).splitlines()
+                    if line.strip() and not line.lstrip().startswith(b"#")]
+        for url in urls:
+            if url.isLocalFile():
+                path = Path(url.toLocalFile())
+                kind, _ = mimetypes.guess_type(path.name)
+                media_type = kind.split("/")[0] if kind else None
+                if path.is_dir():
+                    return
+                if path.is_file() and path.suffix.lower() in TEXT_FILE_EXTENSIONS:
+                    self._capture_text_file(path)
+                    return
+                if path.is_file() and media_type in ("image", "video", "audio"):
+                    try:
+                        fingerprint = hashlib.sha256(path.read_bytes()).digest()
+                    except OSError:
+                        return
+                    if fingerprint != self.last_digest:
+                        self._save_media_file(path, media_type, digest=fingerprint)
+                    return
+        if not mime_data.hasText():
             return
         content = self.clipboard.text()
         new_digest = digest_for(content)
@@ -787,8 +954,29 @@ class ClipvaultWindow(QMainWindow):
         if self._save_new_content(content):
             self.last_digest = new_digest
         elif is_secret(content):
-            # Do not repeatedly process a secret for repeated notifications.
             self.last_digest = new_digest
+
+    def _prime_clipboard_fingerprint(self):
+        """Remember current clipboard state without treating it as new."""
+        mime_data = self.clipboard.mimeData()
+        if mime_data is None:
+            return
+        image = self.clipboard.image()
+        if not image.isNull():
+            self.last_digest = hashlib.sha256(image.bits().tobytes()).digest()
+            return
+        if mime_data.hasUrls():
+            for url in mime_data.urls():
+                if url.isLocalFile():
+                    try:
+                        path = Path(url.toLocalFile())
+                        if path.is_file():
+                            self.last_digest = hashlib.sha256(path.read_bytes()).digest()
+                    except OSError:
+                        pass
+                    return
+        if mime_data.hasText():
+            self.last_digest = digest_for(self.clipboard.text())
 
     def _read_wayland_clipboard(self):
         if self.wayland_watcher is None:
@@ -802,18 +990,7 @@ class ClipvaultWindow(QMainWindow):
                 return
             raw = bytes(self._wayland_output_buffer[:newline])
             del self._wayland_output_buffer[:newline + 1]
-            try:
-                item = json.loads(raw)
-                if item.get("kind") != "text":
-                    continue
-                content = bytes.fromhex(item.get("data", "")).decode(
-                    "utf-8", errors="replace"
-                )
-                digest = digest_for(content)
-                if digest != self.last_digest and self._save_new_content(content):
-                    self.last_digest = digest
-            except (ValueError, TypeError, AttributeError):
-                continue
+            self._process_wayland_clipboard_line(raw)
 
     def _wayland_watcher_failed(self, *_args):
         if not self.wayland_capture_enabled:
@@ -822,6 +999,141 @@ class ClipvaultWindow(QMainWindow):
         self._show_status(
             "Wayland watcher stopped; desktop clipboard polling resumed", 7000
         )
+
+    def _process_wayland_clipboard_line(self, raw: bytes):
+        if self.paused:
+            return
+        try:
+            item = json.loads(raw)
+            kind = item.get("kind")
+            payload = item.get("data", "")
+            if kind == "text":
+                value = bytes.fromhex(payload).decode("utf-8", errors="replace")
+                digest = digest_for(value)
+                if digest != self.last_digest and self._save_new_content(value):
+                    self.last_digest = digest
+            elif kind == "image":
+                image = QImage.fromData(bytes.fromhex(payload))
+                if not image.isNull():
+                    self._save_media(image)
+            elif kind == "uri":
+                uri_list = bytes.fromhex(payload).decode("utf-8", errors="replace")
+                for uri in uri_list.splitlines():
+                    url = QUrl(uri)
+                    if url.isLocalFile():
+                        path = Path(url.toLocalFile())
+                        media_type, _ = mimetypes.guess_type(path.name)
+                        media_type = media_type.split("/")[0] if media_type else ""
+                        if path.is_dir():
+                            continue
+                        if path.is_file() and path.suffix.lower() in TEXT_FILE_EXTENSIONS:
+                            self._capture_text_file(path)
+                            continue
+                        if path.is_file() and media_type in ("image", "video", "audio"):
+                            self._save_media_file(path, media_type)
+        except (ValueError, OSError, TypeError, AttributeError):
+            return
+
+    def _capture_text_file(self, path: Path):
+        try:
+            raw = path.read_bytes()
+            content = raw.decode("utf-8-sig")
+        except (OSError, UnicodeDecodeError):
+            self._show_status(f"Could not read text file: {path.name}", 5000)
+            return
+        if len(content) > MAX_CONTENT_LENGTH:
+            self._show_status(f"Text file too large to capture: {path.name}", 5000)
+            return
+        digest = hashlib.sha256(raw).digest()
+        if digest == self.last_digest or self._was_just_captured(digest):
+            self.last_digest = digest
+            return
+        if path.suffix.lower() in (".md", ".markdown"):
+            content_type = "markdown"
+        else:
+            try:
+                content_type = "source:" + get_lexer_for_filename(path.name, content).aliases[0]
+            except ClassNotFound:
+                content_type = None
+        if self._save_new_content(content, content_type):
+            self.last_digest = digest
+    def _save_media(self, image):
+        # QImage.bits() is a memoryview in current PySide6; tobytes() takes
+        # no length argument (the old int argument was interpreted as order).
+        digest = hashlib.sha256(image.bits().tobytes()).digest()
+        if digest == self.last_digest:
+            return
+        MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+        path = MEDIA_DIR / f"{uuid.uuid4().hex}.png"
+        if image.save(str(path), "PNG"):
+            self._save_media_file(path, "image", already_saved=True, digest=digest)
+
+    def _save_media_file(self, source: Path, media_type: str, already_saved=False, digest=None):
+        if not source.is_file():
+            return
+        try:
+            file_digest = digest or hashlib.sha256(source.read_bytes()).digest()
+        except OSError:
+            return
+        if file_digest == self.last_digest:
+            return
+        if self._was_just_captured(file_digest):
+            self.last_digest = file_digest
+            return
+        MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+        suffix = source.suffix or mimetypes.guess_extension(mimetypes.guess_type(source.name)[0] or "") or ".bin"
+        target = MEDIA_DIR / f"{uuid.uuid4().hex}{suffix}"
+        try:
+            if not already_saved:
+                import shutil
+                shutil.copy2(source, target)
+            else:
+                target = source
+            row_id = save_media_clipboard(f"[{media_type}: {target.name}]", str(target), media_type)
+            self.last_digest = file_digest
+            self._remember_capture(file_digest)
+            self.all_entries.insert(0, ClipEntry(int(row_id), f"[{media_type}: {target.name}]", datetime.now().astimezone(), str(target), media_type))
+            self._increment_unread()
+            self.all_entries = self.all_entries[:MAX_VISIBLE_ENTRIES]
+            self.apply_filter(self.search.text(), row_id)
+            self._show_status(f"Saved {media_type} entry #{row_id}", 3000)
+        except Exception as exc:
+            self._show_status(f"Media save failed: {type(exc).__name__}", 6000)
+
+    def _was_just_captured(self, fingerprint: bytes) -> bool:
+        now = time.monotonic()
+        cutoff = now - 2.0
+        self.recent_capture_times = {
+            digest: captured_at
+            for digest, captured_at in self.recent_capture_times.items()
+            if captured_at >= cutoff
+        }
+        captured_at = self.recent_capture_times.get(fingerprint)
+        return captured_at is not None and now - captured_at <= 2.0
+
+    def _remember_capture(self, fingerprint: bytes) -> None:
+        self.recent_capture_times[fingerprint] = time.monotonic()
+
+    def _toggle_audio(self):
+        self._toggle_media()
+
+    def _toggle_video(self):
+        self._toggle_media()
+
+    def _toggle_media(self):
+        if self.audio_player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self.audio_player.pause()
+        else:
+            self.audio_player.play()
+
+    def _audio_state_changed(self, state):
+        playing = state == QMediaPlayer.PlaybackState.PlayingState
+        self.audio_toggle.setText("❚❚  Pause audio" if playing else "▶  Play audio")
+        self.video_toggle.setText("❚❚  Pause video" if playing else "▶  Play video")
+
+    def _media_error(self, _error, message):
+        if message:
+            self._show_status(f"Media playback failed: {message}", 7000)
 
     def add_manual_entry(self):
         dialog = TextEntryDialog(self)
@@ -832,6 +1144,22 @@ class ClipvaultWindow(QMainWindow):
         entry = self._selected_entry()
         if entry is None:
             self._show_status("Choose an entry to copy", 3000)
+            return
+        if entry.media_path and entry.media_type == "image":
+            image = QImage(entry.media_path)
+            if image.isNull():
+                self._show_status("Image file is missing or unreadable", 4000)
+                return
+            self.last_digest = hashlib.sha256(image.bits().tobytes()).digest()
+            self.clipboard.setImage(image)
+            self._show_status(f"Image from entry #{entry.id} copied to clipboard", 3000)
+            return
+        if entry.media_path and entry.media_type in ("video", "audio"):
+            media_url = QUrl.fromLocalFile(entry.media_path)
+            mime = QMimeData()
+            mime.setUrls([media_url])
+            self.clipboard.setMimeData(mime)
+            self._show_status(f"Media file from entry #{entry.id} copied to clipboard", 3000)
             return
         self.last_digest = digest_for(entry.content)
         self.clipboard.setText(entry.content)
@@ -908,6 +1236,8 @@ class ClipvaultWindow(QMainWindow):
         self.total_label.setText(f"{len(self.all_entries)} entries")
 
     def restore_window(self):
+        self.unread_count = 0
+        self._update_tray_badge()
         self.showNormal()
         self.raise_()
         self.activateWindow()

@@ -1,0 +1,7 @@
+media
+__pycache__
+*.py[cod]
+.idea
+.venv
+.env
+media/

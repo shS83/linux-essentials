@@ -1,9 +1,13 @@
+
 import math
 import re
 from collections import Counter
 
 SAFE_PATTERNS = [
+    # Tavalliset tiedostonimet
     r"^[\w-]+\.(md|txt|py|json|yaml|yml|toml|ini|cfg|csv|log|sh|cpp|h)$",
+
+    # Projektien nimet ja versiot
     r"^[a-z0-9]+(?:-[a-z0-9]+)+-v\d+(?:\.\d+)*$",
 ]
 
@@ -23,6 +27,7 @@ def entropy(text: str) -> float:
     """Laskee Shannonin entropian bitteinä/merkki."""
     counts = Counter(text)
     length = len(text)
+
     return -sum(
         (count / length) * math.log2(count / length)
         for count in counts.values()
@@ -31,25 +36,44 @@ def entropy(text: str) -> float:
 
 def is_secret(text: str) -> bool:
     text = text.strip()
+
     if not text:
         return False
+
+    # 1. Tunnetut salaisuuksien muodot
     for pattern in SECRET_PATTERNS:
         if re.search(pattern, text, re.IGNORECASE):
             return True
+
+    # 2. Tutkitaan yksittäisiä salasanakandidaatteja
     if not 8 <= len(text) <= 128:
         return False
+
     if any(char.isspace() for char in text):
         return False
+
+    # 3. Merkkiluokat
     classes = [
         any(c.islower() for c in text),
         any(c.isupper() for c in text),
         any(c.isdigit() for c in text),
         any(not c.isalnum() for c in text),
     ]
+
+    # Vaaditaan vähintään kolme merkkiluokkaa
     if sum(classes) < 3:
         return False
+
     for pattern in SAFE_PATTERNS:
         if re.fullmatch(pattern, text, re.IGNORECASE):
             return False
-    threshold = 2.5 if len(text) < 12 else (3.0 if len(text) < 16 else 3.5)
+
+    # 4. Satunnaisuuden arviointi
+    if len(text) < 12:
+        threshold = 2.5
+    elif len(text) < 16:
+        threshold = 3.0
+    else:
+        threshold = 3.15
+
     return entropy(text) >= threshold
