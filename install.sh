@@ -382,6 +382,8 @@ status_for() {
     else
       printf 'AUR skipped'
     fi
+  elif [[ $PM == apt && $id == uv ]] && ! apt-cache show uv 2>/dev/null | grep -Fx 'Package: uv' >/dev/null; then
+    printf 'via pipx'
   elif package_available "$pkg"; then
     printf 'missing'
   else
@@ -473,7 +475,7 @@ show_summary() {
     color=$C_YELLOW
     case $stat in
       installed) color=$C_GREEN; ((++present)) ;;
-      missing|'AUR pending'|'local pending'|'GitHub pending') ((++pending)) ;;
+      missing|'via pipx'|'AUR pending'|'local pending'|'GitHub pending') ((++pending)) ;;
       unavailable|'AUR skipped'|'source needed') color=$C_RED; ((++unsupported)) ;;
     esac
     printf '%b%-20s%b %-23s %b%-15s%b\n' "$C_BLUE" "$tool" "$C_RESET" "$pkg" "$color" "$stat" "$C_RESET"
@@ -1063,11 +1065,16 @@ install_python_tool() {
 run_install() {
   local -a repo_packages=() aur_packages=() failures=()
   local tool pkg status source
+  local use_pipx=0
   for tool in "${TOOLS[@]}"; do
     [[ -n ${SELECTED[$tool]:-} ]] || continue
     pkg=${PACKAGE[$tool]}; status=${STATUS[$tool]}
     if is_personal_tool "$tool"; then continue; fi
     case $status in
+      'via pipx')
+        use_pipx=1
+        command -v pipx >/dev/null 2>&1 || repo_packages+=(pipx)
+        ;;
       missing) repo_packages+=("$pkg") ;;
       'AUR pending') aur_packages+=("${pkg#AUR:}") ;;
       unavailable|'AUR skipped') warn "Skipping $tool ($status; package: $pkg)" ;;
@@ -1075,6 +1082,7 @@ run_install() {
   done
   if (( DRY_RUN )); then
     info 'DRY RUN: no changes will be made.'
+    (( ! use_pipx )) || info 'User install: pipx install uv'
     ((${#repo_packages[@]})) && printf '  Repository install: %s\n' "${repo_packages[*]}"
     ((${#aur_packages[@]})) && printf '  AUR install:        %s\n' "${aur_packages[*]}"
     for tool in "${PERSONAL_TOOLS[@]}"; do
@@ -1115,6 +1123,13 @@ run_install() {
     fi
   done
   make_debian_aliases
+  if (( use_pipx )) && ! command -v uv >/dev/null 2>&1; then
+    info 'Installing uv from PyPI via pipx for the current user...'
+    if ! pipx install uv || ! uv --version; then
+      error 'uv installation failed. Check pipx and PATH before retrying.'
+      failures+=("uv:pipx")
+    fi
+  fi
   if (( LATEST )) || [[ -n ${SELECTED[clipvault]:-} ]]; then
     LATEST_CACHE=$(mktemp -d "${TMPDIR:-/tmp}/linux-essentials-latest.XXXXXXXX") || return 1
     trap '[[ -z ${LATEST_CACHE:-} ]] || rm -rf -- "$LATEST_CACHE"' EXIT
@@ -1125,6 +1140,14 @@ run_install() {
        ! { [[ $tool == cproj && $SHELL_INTEGRATION == 1 ]] || [[ $tool == nadar && $ENABLE_SERVICES == 1 ]]; }; then
       continue
     fi
+    case $tool in
+      cmedia|clipvault|musik)
+        if ! command -v uv >/dev/null 2>&1; then
+          error "Skipping $tool: uv is not on PATH."
+          failures+=("$tool:uv")
+          continue
+        fi ;;
+    esac
     if ! source=$(source_for_install "$tool"); then
       failures+=("$tool:source")
       error "Source for $tool is missing; use --source $tool=/path/to/project (or add vendor/$tool)."
@@ -1150,6 +1173,7 @@ main() {
   parse_args "$@"
   detect_os
   if [[ $PM == apt ]]; then
+    export PATH="$PATH:${PIPX_BIN_DIR:-$HOME/.local/bin}"
     TOOLS+=(python3-venv)
     KNOWN[python3-venv]=1
   fi
