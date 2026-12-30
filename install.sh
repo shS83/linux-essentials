@@ -292,8 +292,13 @@ personal_source() {
     done
   fi
   if [[ $id == skreensaver ]]; then
+    # Prefer a refreshed bundle over an unrelated developer checkout.
+    if [[ -s $SCRIPT_DIR/vendor/skreensaver/VERSION && -f $SCRIPT_DIR/vendor/skreensaver/src/main.cpp ]]; then
+      printf '%s' "$SCRIPT_DIR/vendor/skreensaver"
+      return 0
+    fi
     for candidate in "$HOME/Code/Skreensaver" "/Tools/Skreensaver"; do
-      if [[ -f $candidate/CMakeLists.txt && -f $candidate/src/main.cpp && -d $candidate/shaders ]]; then
+      if [[ -s $candidate/VERSION && -f $candidate/CMakeLists.txt && -f $candidate/src/main.cpp && -d $candidate/shaders ]]; then
         printf '%s' "$candidate"; return 0
       fi
     done
@@ -553,7 +558,16 @@ resolve_dependencies() {
     SELECTED[wayland-protocols]=1
     SELECTED[libglvnd]=1
     SELECTED[pulse-audio-utils]=1
-    (( ! LATEST )) || SELECTED[git]=1
+    SELECTED[git]=1
+    if [[ $PM == apt ]]; then
+      SELECTED[libxcb1-dev]=1
+      SELECTED[libsdl2-2.0-0]=1
+      if package_available libsdl3-dev; then SELECTED[libsdl3-dev]=1; fi
+    elif [[ $PM == pacman ]]; then
+      SELECTED[sdl3]=1
+    elif [[ $PM == dnf ]]; then
+      SELECTED[SDL3-devel]=1
+    fi
   fi
   if [[ -n ${SELECTED[cmedia]:-} ]]; then
     SELECTED[git]=1
@@ -699,6 +713,13 @@ source_for_install() {
     personal_source "$id"
   elif (( LATEST )); then
     fetch_latest_personal_source "$id"
+  elif [[ $id == skreensaver ]]; then
+    local sk_source
+    if sk_source=$(personal_source "$id") && [[ -s $sk_source/VERSION ]]; then
+      printf '%s' "$sk_source"
+    else
+      fetch_latest_personal_source "$id"
+    fi
   elif [[ $id == clipvault || $id == cmdvault ]]; then
     local source
     if ! source=$(personal_source "$id"); then
@@ -726,9 +747,29 @@ install_personal_tool() {
         error 'Skreensaver source requires CMakeLists.txt, src/main.cpp, assets/skreensaver.png and shaders/'; return 1;
       }
       local skreensaver_data="${XDG_DATA_HOME:-$HOME/.local/share}/linux-essentials/skreensaver"
-      local skreensaver_build="$skreensaver_data/build"
+      local skreensaver_build="$LATEST_CACHE/sk-build"
+      local -a sk_options=()
+      if [[ -s $src/VERSION ]]; then
+        info "Building Skreensaver $(head -n1 "$src/VERSION") from $src"
+      fi
+      if [[ $PM == apt ]] && grep -q 'find_package(SDL3' "$src/CMakeLists.txt" &&
+         ! pkg-config --exists sdl3 && ! package_installed libsdl3-dev && [[ -z ${SDL3_DIR:-} ]]; then
+        local prefix="$skreensaver_data/sdl3-3.2.28"
+        if [[ ! -s $prefix/lib/cmake/SDL3/SDL3Config.cmake ]]; then
+          info 'Building private SDL3 for Skreensaver gamepad support...'
+          git clone --depth 1 --branch release-3.2.28 https://github.com/libsdl-org/SDL.git "$LATEST_CACHE/SDL" || return 1
+          [[ $(git -C "$LATEST_CACHE/SDL" rev-parse HEAD) == 7f3ae3d57459e59943a4ecfefc8f6277ec6bf540 ]] || return 1
+          cmake -S "$LATEST_CACHE/SDL" -B "$LATEST_CACHE/sdl-build" \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
+            -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF \
+            -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_X11=OFF -DSDL_WAYLAND=OFF || return 1
+          cmake --build "$LATEST_CACHE/sdl-build" --parallel 2 || return 1
+          cmake --install "$LATEST_CACHE/sdl-build" || return 1
+        fi
+        sk_options+=("-DSDL3_DIR=$prefix/lib/cmake/SDL3")
+      fi
       mkdir -p -- "$skreensaver_data" || return 1
-      cmake -S "$src" -B "$skreensaver_build" \
+      cmake -S "$src" -B "$skreensaver_build" "${sk_options[@]}" \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX="$HOME/.local" \
         -DCMAKE_INSTALL_BINDIR=bin \
@@ -1090,6 +1131,8 @@ run_install() {
       if [[ ${STATUS[$tool]} == installed && $UPGRADE_TOOLS != 1 ]]; then continue; fi
       if (( LATEST )) && [[ -z ${TOOL_SOURCES[$tool]:-} ]]; then
         printf '  Personal install:   %-12s from GitHub shS83/%s (--latest)\n' "$tool" "$(latest_repo_name "$tool")"
+      elif [[ $tool == skreensaver && -z ${TOOL_SOURCES[$tool]:-} && ! -s $(personal_source skreensaver)/VERSION ]]; then
+        printf '  Personal install:   skreensaver from GitHub shS83/Skreensaver:root\n'
       elif [[ $tool == clipvault && -z ${TOOL_SOURCES[$tool]:-} ]] &&
            [[ $(personal_source "$tool" || :) == "$SCRIPT_DIR/vendor/clipvault" ]]; then
         printf '  Personal install:   %-12s from bundled ClipVault source\n' "$tool"
@@ -1130,7 +1173,7 @@ run_install() {
       failures+=("uv:pipx")
     fi
   fi
-  if (( LATEST )) || [[ -n ${SELECTED[clipvault]:-} ]]; then
+  if (( LATEST )) || [[ -n ${SELECTED[clipvault]:-}${SELECTED[skreensaver]:-} ]]; then
     LATEST_CACHE=$(mktemp -d "${TMPDIR:-/tmp}/linux-essentials-latest.XXXXXXXX") || return 1
     trap '[[ -z ${LATEST_CACHE:-} ]] || rm -rf -- "$LATEST_CACHE"' EXIT
   fi
@@ -1172,6 +1215,13 @@ main() {
   setup_colors
   parse_args "$@"
   detect_os
+  case $PM in
+    apt) TOOLS+=(libsdl3-dev libsdl2-2.0-0 libxcb1-dev) ;;
+    pacman) TOOLS+=(sdl3) ;;
+    dnf) TOOLS+=(SDL3-devel) ;;
+  esac
+  local dep
+  for dep in "${TOOLS[@]}"; do KNOWN[$dep]=1; done
   if [[ $PM == apt ]]; then
     export PATH="$PATH:${PIPX_BIN_DIR:-$HOME/.local/bin}"
     TOOLS+=(python3-venv)
@@ -1187,6 +1237,14 @@ main() {
   fi
   resolve_dependencies
   show_summary
+  if [[ -n ${SELECTED[skreensaver]:-} ]]; then
+    if [[ -z ${TOOL_SOURCES[skreensaver]:-} ]] && { (( LATEST )) || [[ ! -s $(personal_source skreensaver)/VERSION ]]; }; then
+      info 'Skreensaver source: GitHub shS83/Skreensaver (root)'
+    fi
+    if [[ $PM == apt ]] && ! package_available libsdl3-dev; then
+      info 'If SDL3 is missing, build it privately from libsdl-org/SDL release-3.2.28.'
+    fi
+  fi
   (( SUMMARY_ONLY )) && return 0
   confirm_install
   resolve_dependencies
