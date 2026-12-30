@@ -185,6 +185,8 @@ package_for() {
       else
         printf 'LOCAL:source'
       fi
+    elif [[ $id == srvpulse && -z ${TOOL_SOURCES[$id]:-} ]]; then
+      printf 'GitHub:private'
     else
       printf 'LOCAL:missing'
     fi
@@ -240,6 +242,7 @@ srvpulse_complete() {
   for module in cli remote gui_launcher gui gui_config gui_probe askpass; do
     [[ -s $1/src/srvpulse/$module.py ]] || return 1
   done
+  grep -Fq -- '--show-targets' "$1/src/srvpulse/cli.py"
 }
 
 personal_source() {
@@ -712,6 +715,13 @@ fetch_latest_personal_source() {
     info "Fetching $id from shS83/$repo ($branch)..." >&2
     git clone --quiet --depth 1 --branch "$branch" "https://github.com/shS83/$repo.git" "$dir" || return 1
   fi
+  if [[ $id == srvpulse ]] && ! srvpulse_complete "$dir"; then
+    # Until the direct-target release reaches root, use the tested fix.
+    info 'SRVPULSE root lacks direct targets or GUI files. Fetching fix/srvpulse-ssh-gui.' >&2
+    git -C "$dir" fetch --quiet --depth 1 origin refs/heads/fix/srvpulse-ssh-gui || return 1
+    git -C "$dir" checkout --quiet --detach FETCH_HEAD || return 1
+    srvpulse_complete "$dir" || { error 'Incomplete SRVPULSE source'; return 1; }
+  fi
   local sha
   sha=$(git -C "$dir" rev-parse --short=12 HEAD) || return 1
   info "GitHub snapshot: shS83/$repo @ $sha" >&2
@@ -722,6 +732,16 @@ source_for_install() {
   local id=$1
   if [[ -n ${TOOL_SOURCES[$id]:-} ]]; then
     personal_source "$id"
+  elif [[ $id == nadar && -f $SCRIPT_DIR/vendor/nadar/nadar ]] && (( LATEST )); then
+    local latest_nadar
+    latest_nadar=$(fetch_latest_personal_source "$id") || return 1
+    if [[ -f $latest_nadar/nadar-remote-watch.timer && -f $latest_nadar/nadar-remote-watch.service ]] &&
+       grep -Fq 'REMOTE_WATCH_PORTS)' "$latest_nadar/nadar"; then
+      printf '%s' "$latest_nadar"
+    else
+      warn 'NADAR upstream lacks the bundled configuration support. Using vendor/nadar.' >&2
+      printf '%s' "$SCRIPT_DIR/vendor/nadar"
+    fi
   elif [[ $id == taskman ]]; then
     personal_source "$id"
   elif [[ $id == musik ]]; then
@@ -887,6 +907,10 @@ install_personal_tool() {
     nadar)
       [[ -d $src && -f $src/nadar && -f $src/nadar.service && -f $src/nadar-remote-watch.timer && -f $src/nadar-remote-watch.service ]] || {
         error 'NADAR source is missing the executable or systemd units'; return 1;
+      }
+      grep -Fq 'REMOTE_WATCH_PORTS)' "$src/nadar" || {
+        error 'NADAR source is incompatible with the bundled configuration. Use the complete vendor/nadar package.'
+        return 1
       }
       install -Dm755 -- "$src/nadar" "$bindir/nadar" || return 1
       for unit in nadar.service nadar-remote-watch.service nadar-remote-watch.timer; do
@@ -1120,7 +1144,7 @@ install_python_tool() {
   local requirement=$src config="${XDG_CONFIG_HOME:-$HOME/.config}/srvpulse/config.toml"
   if [[ $id == srvpulse ]]; then
     srvpulse_complete "$src" || {
-      error 'SRVPULSE needs a full checkout including GUI modules. Use --source srvpulse=/path/to/srvpulse'
+      error 'SRVPULSE requires 0.1.1+ with --show-targets and GUI modules. Use --source srvpulse=/path/to/srvpulse'
       return 1
     }
     requirement="$src[gui]"
@@ -1141,7 +1165,8 @@ install_python_tool() {
   fi
   [[ -x $venv/bin/$id ]] || { error "Python project did not expose CLI '$id'"; return 1; }
   if [[ $id == srvpulse ]]; then
-    [[ -x $venv/bin/srvpulse-askpass ]] &&
+    "$venv/bin/srvpulse" --help | grep -F -- '--show-targets' >/dev/null &&
+      [[ -x $venv/bin/srvpulse-askpass ]] &&
       "$venv/bin/python" -I -c 'from srvpulse import gui_launcher, gui, gui_probe, askpass' &&
       "$venv/bin/srvpulse-gui" --help >/dev/null || {
         error 'SRVPULSE GUI verification failed. Check Qt libraries and the selected checkout.'
@@ -1154,6 +1179,9 @@ install_python_tool() {
     for entry in srvpulse srvpulse-gui srvpulse-askpass; do
       ln -sfnT -- "$venv/bin/$entry" "$HOME/.local/bin/$entry" || return 1
     done
+    "$HOME/.local/bin/srvpulse" --version || return 1
+    "$HOME/.local/bin/srvpulse-gui" --version || return 1
+    info "Verified CLI and GUI in $HOME/.local/bin"
   else
     printf '#!/usr/bin/env bash\nexec %q "$@"\n' "$venv/bin/$id" > "$HOME/.local/bin/$id" || return 1
     chmod 755 -- "$HOME/.local/bin/$id"
