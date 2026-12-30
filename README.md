@@ -11,8 +11,8 @@ Install Git first if cloning a repository:
 ```bash
 # Arch Linux
 sudo pacman -Syu --needed git
-# Debian or Ubuntu
-sudo apt update && sudo apt install git
+# Debian, Ubuntu or elementary OS
+sudo apt update && sudo apt install git python3-venv
 # Fedora
 sudo dnf install git
 ```
