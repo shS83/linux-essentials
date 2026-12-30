@@ -819,7 +819,15 @@ install_personal_tool() {
       [[ -f $cmedia_installer && -f $SCRIPT_DIR/vendor/cmedia/patch_cmedia.py ]] || {
         error 'The bundled cmedia patch installer is missing'; return 1;
       }
-      if [[ $src == "$SCRIPT_DIR/vendor/cmedia" ]]; then
+      if [[ $src == "$SCRIPT_DIR/vendor/cmedia" && -f $src/upstream/src/cmedia/app.py ]]; then
+        # The patcher edits its input. Keep the bundled snapshot pristine.
+        (
+          project=$(mktemp -d) || exit 1
+          trap 'rm -rf -- "$project"' EXIT
+          cp -a -- "$src/upstream/." "$project/" || exit 1
+          bash "$cmedia_installer" "$project"
+        ) || return 1
+      elif [[ $src == "$SCRIPT_DIR/vendor/cmedia" ]]; then
         bash "$cmedia_installer" || return 1
       else
         [[ -d $src && -f $src/src/cmedia/app.py && -f $src/pyproject.toml ]] || {
