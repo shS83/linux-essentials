@@ -47,6 +47,11 @@ def allowed(tool, path):
     return True
 
 def prepare(tool, opts, tmp, changes):
+    # The complete private application is installed directly. Even the CLI
+    # now contains workstation-specific connection settings.
+    if tool == "srvpulse":
+        print("srvpulse: ohitetaan julkinen vendor-kopio, asennus suoraan yksityisestä lähteestä")
+        return
     name = REPOS[tool]
     ref = opts.sk_ref if tool == "skreensaver" else None
     if opts.code:

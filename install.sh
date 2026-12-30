@@ -97,6 +97,7 @@ Notes:
   • Cmedia requires git, uv, python3, ffmpeg and chafa; uv handles Python >=3.13.
   • GitPublish requires git, gh and a one-time gh auth login.
   • dotfiles-sync installs a standalone user-local executable (no /Tools copy or symlink).
+  • SRVPULSE requires a full ~/Code/srvpulse checkout or Git access to its private repo.
   • Personal tools install under ~/.local/bin (srvpulse uses an isolated venv).
   • Taskman builds taskman and taskman-cli; its PostgreSQL server/database must be configured separately.
   • MusiK installs its Python/Qt6 application in an isolated uv environment.
@@ -233,6 +234,14 @@ is_personal_tool() {
   case $1 in cproj|cmdvault|nadar|srvpulse|gitpublish|cmedia|dotfiles-sync|clipvault|taskman|musik|skreensaver) return 0 ;; *) return 1 ;; esac
 }
 
+srvpulse_complete() {
+  local module
+  [[ -f $1/pyproject.toml ]] || return 1
+  for module in cli remote gui_launcher gui gui_config gui_probe askpass; do
+    [[ -s $1/src/srvpulse/$module.py ]] || return 1
+  done
+}
+
 personal_source() {
   local id=$1 base candidate
   if [[ -n ${TOOL_SOURCES[$id]:-} ]]; then
@@ -241,6 +250,12 @@ personal_source() {
     [[ -e $candidate ]] || return 1
     printf '%s' "$candidate"
     return 0
+  fi
+  if [[ $id == srvpulse ]]; then
+    for candidate in "$HOME/Code/srvpulse" /Tools/srvpulse "$SCRIPT_DIR/vendor/srvpulse"; do
+      if srvpulse_complete "$candidate"; then printf '%s' "$candidate"; return 0; fi
+    done
+    return 1
   fi
   # Prefer a developer's checkout over the bundled installer for cmedia.
   # The vendor folder contains a patch/installer, not the upstream source tree.
@@ -372,7 +387,7 @@ status_for() {
       printf 'installed'
     elif personal_source "$id" >/dev/null; then
       printf 'local pending'
-    elif (( LATEST )); then
+    elif (( LATEST )) || [[ $id == srvpulse ]]; then
       printf 'GitHub pending'
     else
       printf 'source needed'
@@ -713,6 +728,8 @@ source_for_install() {
     personal_source "$id"
   elif (( LATEST )); then
     fetch_latest_personal_source "$id"
+  elif [[ $id == srvpulse ]]; then
+    personal_source "$id" || fetch_latest_personal_source "$id"
   elif [[ $id == skreensaver ]]; then
     local sk_source
     if sk_source=$(personal_source "$id") && [[ -s $sk_source/VERSION ]]; then
@@ -1100,11 +1117,19 @@ CLIPVAULT_LAUNCHER
 install_python_tool() {
   local id=$1 src=$2 venv="$HOME/.local/share/linux-essentials/venvs/$1"
   command -v python3 >/dev/null 2>&1 || { error 'python3 is required'; return 1; }
+  local requirement=$src config="${XDG_CONFIG_HOME:-$HOME/.config}/srvpulse/config.toml"
+  if [[ $id == srvpulse ]]; then
+    srvpulse_complete "$src" || {
+      error 'SRVPULSE needs a full checkout including GUI modules. Use --source srvpulse=/path/to/srvpulse'
+      return 1
+    }
+    requirement="$src[gui]"
+  fi
   mkdir -p -- "$(dirname -- "$venv")" || return 1
   if command -v uv >/dev/null 2>&1; then
     uv venv --allow-existing "$venv" || return 1
     if [[ $id == srvpulse ]]; then
-      uv pip install --python "$venv/bin/python" -- "$src[gui]" || return 1
+      uv pip install --python "$venv/bin/python" --reinstall-package srvpulse -- "$requirement" || return 1
     else
       uv pip install --python "$venv/bin/python" -- "$src" || return 1
     fi
@@ -1112,24 +1137,30 @@ install_python_tool() {
     if [[ ! -x $venv/bin/python ]] || ! "$venv/bin/python" -m pip --version >/dev/null 2>&1; then
       python3 -m venv "$venv" || { error 'python3 -m venv failed; install python3-venv'; return 1; }
     fi
-    "$venv/bin/python" -m pip install -- "$src" || { error 'pip missing in venv; install python3-pip/venv or uv'; return 1; }
+    "$venv/bin/python" -m pip install -- "$requirement" || { error 'pip missing in venv; install python3-pip/venv or uv'; return 1; }
   fi
   [[ -x $venv/bin/$id ]] || { error "Python project did not expose CLI '$id'"; return 1; }
-  # The wrapper lives at ~/.local/bin; dependencies live in an isolated venv.
-  printf '#!/usr/bin/env bash\nexec %q "$@"\n' "$venv/bin/$id" > "$HOME/.local/bin/$id" || return 1
-  chmod 755 -- "$HOME/.local/bin/$id"
   if [[ $id == srvpulse ]]; then
-    local extra
-    for extra in srvpulse-gui srvpulse-askpass; do
-      if [[ -x $venv/bin/$extra ]]; then
-        printf '#!/usr/bin/env bash\nexec %q "$@"\n' "$venv/bin/$extra" > "$HOME/.local/bin/$extra" || return 1
-        chmod 755 -- "$HOME/.local/bin/$extra"
-      fi
-    done
+    [[ -x $venv/bin/srvpulse-askpass ]] &&
+      "$venv/bin/python" -I -c 'from srvpulse import gui_launcher, gui, gui_probe, askpass' &&
+      "$venv/bin/srvpulse-gui" --help >/dev/null || {
+        error 'SRVPULSE GUI verification failed. Check Qt libraries and the selected checkout.'
+        return 1
+      }
   fi
-  if [[ $id == srvpulse && ! -e $HOME/.config/srvpulse/config.toml ]]; then
+  # Replace links themselves, never write through an existing uv tool symlink.
+  if [[ $id == srvpulse ]]; then
+    local entry
+    for entry in srvpulse srvpulse-gui srvpulse-askpass; do
+      ln -sfnT -- "$venv/bin/$entry" "$HOME/.local/bin/$entry" || return 1
+    done
+  else
+    printf '#!/usr/bin/env bash\nexec %q "$@"\n' "$venv/bin/$id" > "$HOME/.local/bin/$id" || return 1
+    chmod 755 -- "$HOME/.local/bin/$id"
+  fi
+  if [[ $id == srvpulse && ! -e $config ]]; then
     if [[ -f $src/config.example.toml ]]; then
-      install -Dm600 -- "$src/config.example.toml" "$HOME/.config/srvpulse/config.toml" || return 1
+      install -Dm600 -- "$src/config.example.toml" "$config" || return 1
     else
       warn 'SRVPULSE: no config.example.toml in custom source; run srvpulse --init-config.'
     fi
@@ -1164,6 +1195,8 @@ run_install() {
       if [[ ${STATUS[$tool]} == installed && $UPGRADE_TOOLS != 1 ]]; then continue; fi
       if (( LATEST )) && [[ -z ${TOOL_SOURCES[$tool]:-} ]]; then
         printf '  Personal install:   %-12s from GitHub shS83/%s (--latest)\n' "$tool" "$(latest_repo_name "$tool")"
+      elif [[ $tool == srvpulse && -z ${TOOL_SOURCES[$tool]:-} ]] && ! personal_source srvpulse >/dev/null; then
+        printf '  Personal install:   srvpulse from private GitHub shS83/srvpulse:root (requires Git access)\n'
       elif [[ $tool == skreensaver && -z ${TOOL_SOURCES[$tool]:-} && ! -s $(personal_source skreensaver)/VERSION ]]; then
         printf '  Personal install:   skreensaver from GitHub shS83/Skreensaver:root\n'
       elif [[ $tool == clipvault && -z ${TOOL_SOURCES[$tool]:-} ]] &&
@@ -1206,7 +1239,7 @@ run_install() {
       failures+=("uv:pipx")
     fi
   fi
-  if (( LATEST )) || [[ -n ${SELECTED[clipvault]:-}${SELECTED[skreensaver]:-} ]]; then
+  if (( LATEST )) || [[ -n ${SELECTED[clipvault]:-}${SELECTED[skreensaver]:-}${SELECTED[srvpulse]:-} ]]; then
     LATEST_CACHE=$(mktemp -d "${TMPDIR:-/tmp}/linux-essentials-latest.XXXXXXXX") || return 1
     trap '[[ -z ${LATEST_CACHE:-} ]] || rm -rf -- "$LATEST_CACHE"' EXIT
   fi
