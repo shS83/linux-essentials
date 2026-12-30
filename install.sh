@@ -561,12 +561,15 @@ resolve_dependencies() {
     SELECTED[git]=1
     if [[ $PM == apt ]]; then
       SELECTED[libxcb1-dev]=1
+      SELECTED[libxcb-screensaver0-dev]=1
       SELECTED[libsdl2-2.0-0]=1
       if package_available libsdl3-dev; then SELECTED[libsdl3-dev]=1; fi
     elif [[ $PM == pacman ]]; then
       SELECTED[sdl3]=1
+      SELECTED[libxcb]=1
     elif [[ $PM == dnf ]]; then
       SELECTED[SDL3-devel]=1
+      SELECTED[libxcb-devel]=1
     fi
   fi
   if [[ -n ${SELECTED[cmedia]:-} ]]; then
@@ -749,6 +752,9 @@ install_personal_tool() {
       local skreensaver_data="${XDG_DATA_HOME:-$HOME/.local/share}/linux-essentials/skreensaver"
       local skreensaver_build="$LATEST_CACHE/sk-build"
       local -a sk_options=()
+      if grep -q 'pkg_check_modules(XcbIdle' "$src/CMakeLists.txt" && ! pkg-config --exists xcb-screensaver; then
+        warn 'Missing xcb-screensaver development package. X11 automatic activation will be unavailable.'
+      fi
       if [[ -s $src/VERSION ]]; then
         info "Building Skreensaver $(head -n1 "$src/VERSION") from $src"
       fi
@@ -1249,9 +1255,9 @@ main() {
   parse_args "$@"
   detect_os
   case $PM in
-    apt) TOOLS+=(libsdl3-dev libsdl2-2.0-0 libxcb1-dev) ;;
-    pacman) TOOLS+=(sdl3) ;;
-    dnf) TOOLS+=(SDL3-devel) ;;
+    apt) TOOLS+=(libsdl3-dev libsdl2-2.0-0 libxcb1-dev libxcb-screensaver0-dev) ;;
+    pacman) TOOLS+=(sdl3 libxcb) ;;
+    dnf) TOOLS+=(SDL3-devel libxcb-devel) ;;
   esac
   local dep
   for dep in "${TOOLS[@]}"; do KNOWN[$dep]=1; done
