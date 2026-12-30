@@ -57,7 +57,7 @@ The following tools are installed for the invoking *normal* user, not into `/usr
 | --- | --- | --- |
 | CPROJ v0.2.1 | `~/.local/bin/cproj` | `~/.config/cproj/{cproj.bash,cproj.conf}` |
 | CmdVault | `~/.local/bin/cmdvault` | User-supplied source required (see below) |
-| Taskman Neon | `~/.local/bin/taskman` | C++20/FTXUI build; PostgreSQL connection configured separately |
+| Taskman Neon | `~/.local/bin/taskman` | C++20/FTXUI build with automatic local PostgreSQL role and database setup |
 | Taskman legacy CLI | `~/.local/bin/taskman-cli` | Built from the same Taskman source |
 | MusiK | `~/.local/bin/musik` | Qt6 music player in an isolated uv environment |
 | Skreensaver | `~/.local/bin/skreensaver` | Qt6/Wayland screensaver; desktop-menu entry and user preferences |
@@ -66,7 +66,7 @@ The following tools are installed for the invoking *normal* user, not into `/usr
 | Cmedia | `~/.local/bin/cmedia` | Bundled V2 incremental renderer patch & installer; requires upstream source, `uv`, `git`, `python3`, `chafa` and `ffmpeg` |
 | SRVPULSE v0.1.0 | `~/.local/bin/srvpulse` | Python environment `~/.local/share/linux-essentials/venvs/srvpulse/` and `~/.config/srvpulse/config.toml` |
 
-The package bundles source for its local tools under `vendor/`. Taskman builds with CMake and may fetch FTXUI if no system FTXUI package is installed. Selecting Taskman automatically selects CMake, a C++ compiler, zlib, PostgreSQL client headers and Git. Taskman requires an already running PostgreSQL server and a database; the installer does not initialize or alter PostgreSQL clusters. Set `TASKMAN_DATABASE_URL` if the default `dbname=taskman` connection is not appropriate. Skreensaver builds from its bundled CMake source with Qt 6.4 or newer and selects the Qt6, Wayland, OpenGL, compiler and build-tool packages it needs. Automatic idle activation requires KDE Plasma 6 on Wayland; audio-reactive effects use `parec` through PulseAudio or PipeWire's PulseAudio server. MusiK installs its locked Python dependencies through `uv` and needs a graphical desktop session with OpenGL support. **Run the installer as a normal user**, since it writes configuration under `$HOME` and invokes sudo only for operating-system packages.
+The package bundles source for its local tools under `vendor/`. Taskman builds with CMake and may fetch FTXUI if no system FTXUI package is installed. Selecting Taskman automatically selects CMake, a C++ compiler, zlib, PostgreSQL client headers and Git. Taskman requires a running PostgreSQL server and client tools. For local installs it uses `sudo -u postgres` to create the current user's login and the `taskman` database if missing. It preserves existing data, roles and ownership. Set `TASKMAN_DATABASE_URL` to skip local setup. To repeat setup for an installed copy, pass `--reinstall`. Skreensaver builds from its bundled CMake source with Qt 6.4 or newer and selects the Qt6, Wayland, OpenGL, compiler and build-tool packages it needs. Automatic idle activation requires KDE Plasma 6 on Wayland; audio-reactive effects use `parec` through PulseAudio or PipeWire's PulseAudio server. MusiK installs its locked Python dependencies through `uv` and needs a graphical desktop session with OpenGL support. **Run the installer as a normal user**, since it writes configuration under `$HOME` and can invoke sudo for operating-system packages and local database setup.
 
 Skreensaver is included in Desktop, Developer and All. To install it by itself:
 

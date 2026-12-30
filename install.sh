@@ -98,7 +98,7 @@ Notes:
   • GitPublish requires git, gh and a one-time gh auth login.
   • dotfiles-sync installs a standalone user-local executable (no /Tools copy or symlink).
   • Personal tools install under ~/.local/bin (srvpulse uses an isolated venv).
-  • Taskman builds taskman and taskman-cli; its PostgreSQL server/database must be configured separately.
+  • Taskman creates a missing local PostgreSQL login and taskman database via sudo. Set TASKMAN_DATABASE_URL to use an existing connection.
   • MusiK installs its Python/Qt6 application in an isolated uv environment.
   • Skreensaver builds its Qt6/Wayland screensaver and installs a desktop-menu entry.
   • Cmedia V2 installs its launcher via uv tool into ~/.local/bin/cmedia.
@@ -824,9 +824,10 @@ install_personal_tool() {
       [[ -x $taskman_build/taskman && -x $taskman_build/taskman-cli && -s $taskman_build/logo.png ]] || {
         error 'Taskman build did not produce both executables and logo.png'; return 1;
       }
+      bash "$SCRIPT_DIR/vendor/taskman/setup-db.sh" || return 1
       install -Dm755 -- "$taskman_build/taskman" "$bindir/taskman" || return 1
       install -Dm755 -- "$taskman_build/taskman-cli" "$bindir/taskman-cli" || return 1
-      info 'Taskman installed: taskman (Neon TUI) and taskman-cli (legacy CLI). Configure PostgreSQL before launching taskman.'
+      info 'Taskman installed: taskman (Neon TUI) and taskman-cli (legacy CLI).'
       ;;
     musik)
       [[ -d $src && -f $src/musik.py && -f $src/pyproject.toml && -f $src/uv.lock && -d $src/musik ]] || {
@@ -1156,6 +1157,10 @@ run_install() {
   done
   if (( DRY_RUN )); then
     info 'DRY RUN: no changes will be made.'
+    if [[ -n ${SELECTED[taskman]:-} && -z ${TASKMAN_DATABASE_URL:-} &&
+          ( ${STATUS[taskman]} != installed || $UPGRADE_TOOLS == 1 ) ]]; then
+      info "Taskman: create missing local PostgreSQL login $(id -un) and database taskman via sudo."
+    fi
     (( ! use_pipx )) || info 'User install: pipx install uv'
     ((${#repo_packages[@]})) && printf '  Repository install: %s\n' "${repo_packages[*]}"
     ((${#aur_packages[@]})) && printf '  AUR install:        %s\n' "${aur_packages[*]}"
