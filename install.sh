@@ -1161,7 +1161,10 @@ run_install() {
     ((${#aur_packages[@]})) && printf '  AUR install:        %s\n' "${aur_packages[*]}"
     for tool in "${PERSONAL_TOOLS[@]}"; do
       [[ -n ${SELECTED[$tool]:-} ]] || continue
-      if [[ ${STATUS[$tool]} == installed && $UPGRADE_TOOLS != 1 ]]; then continue; fi
+      if [[ ${STATUS[$tool]} == installed && $UPGRADE_TOOLS != 1 ]]; then
+        info "Skipping $tool (already installed). Use --reinstall to update."
+        continue
+      fi
       if (( LATEST )) && [[ -z ${TOOL_SOURCES[$tool]:-} ]]; then
         printf '  Personal install:   %-12s from GitHub shS83/%s (--latest)\n' "$tool" "$(latest_repo_name "$tool")"
       elif [[ $tool == skreensaver && -z ${TOOL_SOURCES[$tool]:-} && ! -s $(personal_source skreensaver)/VERSION ]]; then
@@ -1214,6 +1217,7 @@ run_install() {
     [[ -n ${SELECTED[$tool]:-} ]] || continue
     if [[ ${STATUS[$tool]} == installed && $UPGRADE_TOOLS != 1 ]] && \
        ! { [[ $tool == cproj && $SHELL_INTEGRATION == 1 ]] || [[ $tool == nadar && $ENABLE_SERVICES == 1 ]]; }; then
+      info "Skipping $tool (already installed). Use --reinstall to update."
       continue
     fi
     case $tool in

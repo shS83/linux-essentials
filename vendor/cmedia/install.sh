@@ -25,8 +25,11 @@ fi
 
 python3 "$here/patch_cmedia.py" "$project"
 install -d -m 755 "$HOME/.local/bin"
-UV_TOOL_BIN_DIR="$HOME/.local/bin" uv tool install --force "$project"
+UV_TOOL_BIN_DIR="$HOME/.local/bin" uv tool install --force --reinstall-package cmedia "$project"
 [[ -x $HOME/.local/bin/cmedia ]] || { echo 'cmedia-käynnistintä ei syntynyt' >&2; exit 1; }
+"$HOME/.local/bin/cmedia" --help >/dev/null
 echo "Asennettu: $HOME/.local/bin/cmedia"
+if ! "$HOME/.local/bin/cmedia" --version 2>/dev/null; then
+    echo 'Vanhempi Cmedia ei tue --version-valintaa.'
+fi
 echo 'Käynnistä: cmedia ~/Pictures'
-echo 'Huom: omaan klooniin tehdyt muutokset voi tarkistaa git diff -komennolla.'
