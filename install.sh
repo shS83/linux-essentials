@@ -768,6 +768,39 @@ install_personal_tool() {
         fi
         sk_options+=("-DSDL3_DIR=$prefix/lib/cmake/SDL3")
       fi
+      if [[ $PM == apt ]] && grep -q 'SKREENSAVER_REQUIRE_PROJECTM' "$src/CMakeLists.txt"; then
+        sk_options+=(-DSKREENSAVER_REQUIRE_PROJECTM=ON -DSKREENSAVER_MILKDROP=ON)
+        local pm="$skreensaver_data/projectM-4.1.6"
+        local pm_src="$LATEST_CACHE/projectM" pm_build="$LATEST_CACHE/pm-build"
+        local pm_commit=3158ee615eaafd93a8912b5f6dd84a9c47b2e00a
+        if pkg-config --atleast-version=4.0 projectM-4; then
+          pm=$(pkg-config --variable=prefix projectM-4) || return 1
+          sk_options+=("-DCMAKE_PREFIX_PATH=$pm" "-DCMAKE_INSTALL_RPATH=$(pkg-config --variable=libdir projectM-4)")
+        else
+          if [[ ! -s $pm/include/projectM-4/projectM.h || ! -s $pm/lib/libprojectM-4.so || ! -f $pm/.complete ]]; then
+            info 'Building projectM 4.1.6 for MilkDrop...'
+            git clone --depth 1 --branch v4.1.6 https://github.com/projectM-visualizer/projectm.git "$pm_src" || return 1
+            if [[ $(git -C "$pm_src" rev-parse HEAD) != "$pm_commit" ]]; then
+              error 'Unexpected projectM revision'
+              return 1
+            fi
+            git -C "$pm_src" submodule update --init --recursive || return 1
+            cmake -S "$pm_src" -B "$pm_build" -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_INSTALL_PREFIX="$pm" -DCMAKE_INSTALL_LIBDIR=lib \
+              -DBUILD_SHARED_LIBS=ON -DENABLE_INSTALL=ON -DENABLE_SYSTEM_PROJECTM_EVAL=OFF \
+              -DENABLE_PLAYLIST=OFF -DENABLE_SDL_UI=OFF -DBUILD_TESTING=OFF || return 1
+            cmake --build "$pm_build" --parallel 2 || return 1
+            cmake --install "$pm_build" || return 1
+            [[ -s $pm/include/projectM-4/projectM.h && -s $pm/lib/libprojectM-4.so ]] || {
+              error 'projectM installation is missing its header or shared library'
+              return 1
+            }
+            touch "$pm/.complete" || return 1
+          fi
+          sk_options+=("-DPROJECTM_INCLUDE_DIR=$pm/include" "-DPROJECTM_LIBRARY=$pm/lib/libprojectM-4.so"
+                      "-DCMAKE_INSTALL_RPATH=$pm/lib")
+        fi
+      fi
       mkdir -p -- "$skreensaver_data" || return 1
       cmake -S "$src" -B "$skreensaver_build" "${sk_options[@]}" \
         -DCMAKE_BUILD_TYPE=Release \
@@ -1240,6 +1273,9 @@ main() {
   if [[ -n ${SELECTED[skreensaver]:-} ]]; then
     if [[ -z ${TOOL_SOURCES[skreensaver]:-} ]] && { (( LATEST )) || [[ ! -s $(personal_source skreensaver)/VERSION ]]; }; then
       info 'Skreensaver source: GitHub shS83/Skreensaver (root)'
+    fi
+    if [[ $PM == apt ]] && ! pkg-config --atleast-version=4.0 projectM-4 2>/dev/null; then
+      info 'MilkDrop: use a private projectM 4.1.6 build (download once from GitHub).'
     fi
     if [[ $PM == apt ]] && ! package_available libsdl3-dev; then
       info 'If SDL3 is missing, build it privately from libsdl-org/SDL release-3.2.28.'
