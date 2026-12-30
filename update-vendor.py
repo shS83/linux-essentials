@@ -47,6 +47,11 @@ def allowed(tool, path):
     return True
 
 def prepare(tool, opts, tmp, changes):
+    # The complete private application is installed directly. Even the CLI
+    # now contains workstation-specific connection settings.
+    if tool == "srvpulse":
+        print("srvpulse: ohitetaan julkinen vendor-kopio, asennus suoraan yksityisestä lähteestä")
+        return
     name = REPOS[tool]
     ref = opts.sk_ref if tool == "skreensaver" else None
     if opts.code:
@@ -66,6 +71,11 @@ def prepare(tool, opts, tmp, changes):
         subprocess.run(args + [f"https://github.com/shS83/{name}.git",str(src)],check=True)
         ref = "HEAD"
     sha = git(src, "rev-parse","--verify","--end-of-options",ref+"^{commit}")
+    if tool == "nadar":
+        entries = set(git(src, "ls-tree", "--name-only", sha).splitlines())
+        if not {"nadar-remote-watch.timer", "nadar-remote-watch.service"} <= entries or "REMOTE_WATCH_PORTS)" not in git(src, "show", sha + ":nadar"):
+            print("nadar: säilytetään yhteensopiva vendor-versio, lähde ei tue mukana tulevia asetuksia")
+            return
     base = Path("vendor") / tool
     if tool == "cmedia":
         base /= "upstream"
