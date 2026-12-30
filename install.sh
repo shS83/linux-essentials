@@ -560,6 +560,9 @@ resolve_dependencies() {
     SELECTED[chafa]=1
     SELECTED[ffmpeg]=1
   fi
+  if [[ $PM == apt && -n ${SELECTED[python3]:-}${SELECTED[srvpulse]:-}${SELECTED[cmdvault]:-} ]]; then
+    SELECTED[python3-venv]=1
+  fi
 }
 
 confirm_install() {
@@ -1022,7 +1025,7 @@ install_python_tool() {
       uv pip install --python "$venv/bin/python" -- "$src" || return 1
     fi
   else
-    if [[ ! -x $venv/bin/python ]]; then
+    if [[ ! -x $venv/bin/python ]] || ! "$venv/bin/python" -m pip --version >/dev/null 2>&1; then
       python3 -m venv "$venv" || { error 'python3 -m venv failed; install python3-venv'; return 1; }
     fi
     "$venv/bin/python" -m pip install -- "$src" || { error 'pip missing in venv; install python3-pip/venv or uv'; return 1; }
@@ -1138,6 +1141,10 @@ main() {
   setup_colors
   parse_args "$@"
   detect_os
+  if [[ $PM == apt ]]; then
+    TOOLS+=(python3-venv)
+    KNOWN[python3-venv]=1
+  fi
   refresh_status
   show_banner
   if [[ -n $EXPORT_FILE ]]; then export_tools "$EXPORT_FILE"; return; fi
